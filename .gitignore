@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+client_secrets.json
+token.json
+automation.lock
+logs/
+clips/*
+!clips/.gitkeep
+ready/*
+!ready/.gitkeep
+uploaded/*
+!uploaded/.gitkeep
