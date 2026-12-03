@@ -1,14 +1,45 @@
+# Python & virtual environments
 .venv/
+venv/
+env/
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+
+# Environment & secrets (NEVER commit these)
 .env
-client_secrets.json
-token.json
-automation.lock
+.env.*
+!.env.example
+client_secret*.json
+*credentials*.json
+token*.json
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Runtime logs & locks
 logs/
+*.log
+*.lock
+*.pid
+
+# Local media & pipeline folders
 clips/*
 !clips/.gitkeep
 ready/*
 !ready/.gitkeep
 uploaded/*
 !uploaded/.gitkeep
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.webm
+*.m4v
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
