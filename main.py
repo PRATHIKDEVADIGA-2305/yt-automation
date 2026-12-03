@@ -18,7 +18,12 @@ from ai_generator import (
     save_metadata,
 )
 from config import VIDEO_EXTENSIONS, Config
-from video_processor import add_hook_to_video
+from video_processor import (
+    add_hook_to_video,
+    enhance_video,
+    probe_video,
+    verify_video_quality,
+)
 from youtube_uploader import get_authenticated_youtube_service, upload_video
 
 logger = logging.getLogger("yt_automation")
@@ -147,39 +152,64 @@ def process_clip(
     hook_duration: float,
     hook_position: str,
 ) -> tuple[Path, Path, ClipMetadata]:
-    """Generate hook + title + description and render hooked video into ready/."""
-    logger.info("[1/2] Processing clip: %s", clip_path.name)
-
-    metadata = load_sidecar_metadata(clip_path)
-    if metadata is not None:
-        logger.info("Loaded metadata from sidecar JSON.")
-    else:
-        logger.info("Generating hook, title & description with %s...", cfg.gemini_model)
-        metadata = generate_metadata_with_gemini(
-            video_path=clip_path,
-            api_key=cfg.gemini_api_key,
-            model=cfg.gemini_model,
-        )
-
-    logger.info("Hook:  %s", metadata.hook_text)
-    logger.info("Title: %s", metadata.title)
+    """Enhance clip quality, generate hook + metadata, burn hook, and verify quality."""
+    logger.info("[1/3] Enhancing quality of %s...", clip_path.name)
 
     rel_parent = clip_path.relative_to(cfg.clips_dir).parent
     prefix = "__".join(rel_parent.parts) + "__" if rel_parent.parts else ""
+    enhanced_video = cfg.ready_dir / f"{prefix}{clip_path.stem}_enhanced.mp4"
     ready_video = cfg.ready_dir / f"{prefix}{clip_path.stem}_hooked.mp4"
     ready_json = ready_video.with_suffix(".json")
 
-    logger.info("Burning hook overlay into %s...", ready_video.name)
-    add_hook_to_video(
-        input_path=clip_path,
-        output_path=ready_video,
-        hook_text=metadata.hook_text,
-        hook_duration_seconds=hook_duration,
-        position=hook_position,
-    )
-    save_metadata(metadata, ready_json)
-    logger.info("Ready for upload: %s", ready_video)
-    return ready_video, ready_json, metadata
+    enhance_video(input_path=clip_path, output_path=enhanced_video)
+
+    try:
+        logger.info("[2/3] Generating hook, title & description...")
+        metadata = load_sidecar_metadata(clip_path)
+        if metadata is not None:
+            logger.info("Loaded metadata from sidecar JSON.")
+        else:
+            logger.info("Using %s...", cfg.gemini_model)
+            metadata = generate_metadata_with_gemini(
+                video_path=clip_path,
+                api_key=cfg.gemini_api_key,
+                model=cfg.gemini_model,
+            )
+
+        logger.info("Hook:  %s", metadata.hook_text)
+        logger.info("Title: %s", metadata.title)
+
+        logger.info("Burning hook overlay into %s...", ready_video.name)
+        add_hook_to_video(
+            input_path=enhanced_video,
+            output_path=ready_video,
+            hook_text=metadata.hook_text,
+            hook_duration_seconds=hook_duration,
+            position=hook_position,
+            crf=15,
+        )
+
+        ok, quality_msg = verify_video_quality(clip_path, ready_video)
+        if not ok:
+            logger.warning("%s — re-rendering at crf=12...", quality_msg)
+            add_hook_to_video(
+                input_path=enhanced_video,
+                output_path=ready_video,
+                hook_text=metadata.hook_text,
+                hook_duration_seconds=hook_duration,
+                position=hook_position,
+                crf=12,
+            )
+            ok, quality_msg = verify_video_quality(clip_path, ready_video)
+            if not ok:
+                raise RuntimeError(quality_msg)
+
+        logger.info("%s", quality_msg)
+        save_metadata(metadata, ready_json)
+        logger.info("Ready for upload: %s", ready_video)
+        return ready_video, ready_json, metadata
+    finally:
+        enhanced_video.unlink(missing_ok=True)
 
 
 def upload_ready_video(
@@ -189,7 +219,20 @@ def upload_ready_video(
     cfg: Config,
     privacy: str,
 ) -> str:
-    logger.info("[2/2] Uploading %s as '%s'...", ready_video.name, privacy)
+    info = probe_video(ready_video)
+    if info.width < 720 and info.height < 720:
+        raise RuntimeError(
+            f"Quality check failed before upload: {ready_video.name} is {info.width}x{info.height}"
+        )
+    logger.info(
+        "[3/3] Uploading %s (%dx%d, %.1ffps, %dkbps) as '%s'...",
+        ready_video.name,
+        info.width,
+        info.height,
+        info.fps,
+        info.bit_rate // 1000,
+        privacy,
+    )
     video_id = upload_video(
         video_path=ready_video,
         metadata=metadata,

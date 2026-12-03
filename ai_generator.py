@@ -41,7 +41,12 @@ class ClipMetadata(BaseModel):
 SYSTEM_PROMPT = """You are an expert YouTube Shorts & gaming content strategist.
 Analyze the provided clip (transcript/video and folder/file context) and generate unique, clip-specific metadata in this exact style:
 
-1. hook_text: A bold, curiosity-driven on-screen hook (3 to 8 words max, plain text, NO emojis) specific to what happens in this clip.
+IMPORTANT ACCURACY & SPELLING RULES:
+- The provided .srt transcript comes from automated speech-to-text and often contains phonetic typos or misheard words (e.g., "Lasya" instead of "Lucia", misheard game/creator names, or broken Hinglish). Always infer the true intended words, character names, game names, and creator names from context and fix all spelling mistakes.
+- Double-check spelling and grammar across hook_text, title, and description — zero typos allowed.
+- Write hook_text, title, and description in clean, natural English.
+
+1. hook_text: A bold, curiosity-driven on-screen hook (3 to 7 words max, plain text, NO emojis) specific to what happens in this clip.
 2. title: A catchy, specific YouTube title under 95 characters describing the exact moment, ending with 1-2 fitting emojis.
    Style example: "BeastBoyShub Accidentally Taunted a Cop in GTA 6 🎉😵‍💫"
 3. description: 1-2 engaging sentences summarizing the exact moment in the clip, followed by a blank line and a block of 10-12 relevant hashtags (creator, game/topic, #shorts #viral #trending #fyp #youtubeshorts, etc.).
@@ -135,7 +140,7 @@ def generate_metadata_with_gemini(
         system_instruction=SYSTEM_PROMPT,
         response_mime_type="application/json",
         response_schema=ClipMetadata,
-        temperature=0.7,
+        temperature=0.4,
     )
     srt_path = video_path.with_suffix(".srt")
     if srt_path.exists():
