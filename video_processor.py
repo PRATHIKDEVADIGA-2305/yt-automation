@@ -5,9 +5,10 @@ import logging
 import os
 import subprocess
 import tempfile
-import textwrap
 from dataclasses import dataclass
 from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 logger = logging.getLogger(__name__)
 
@@ -25,19 +26,12 @@ class VideoInfo:
     bit_rate: int
 
 
-def _escape_ffmpeg_path(path: Path) -> str:
-    """Escape a filesystem path for FFmpeg filter options on Windows/POSIX."""
-    resolved = path.resolve().as_posix()
-    return resolved.replace(":", r"\:")
-
-
 def _find_font_file() -> Path | None:
-    """Locate a bold sans-serif font on Windows (or common POSIX paths)."""
+    """Locate a clean bold sans-serif font on Windows (or common POSIX paths)."""
     candidates = [
-        Path("C:/Windows/Fonts/arialbd.ttf"),
-        Path("C:/Windows/Fonts/impact.ttf"),
-        Path("C:/Windows/Fonts/calibrib.ttf"),
         Path("C:/Windows/Fonts/segoeuib.ttf"),
+        Path("C:/Windows/Fonts/arialbd.ttf"),
+        Path("C:/Windows/Fonts/calibrib.ttf"),
         Path("C:/Windows/Fonts/arial.ttf"),
         Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
     ]
@@ -109,13 +103,11 @@ def enhance_video(input_path: Path, output_path: Path) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     filters: list[str] = []
-    # Upscale sub-1080p clips cleanly using Lanczos
     if info.height >= info.width and info.width < 1080:
         filters.append("scale=1080:1920:flags=lanczos")
     elif info.width > info.height and info.height < 1080:
         filters.append("scale=1920:1080:flags=lanczos")
 
-    # Light denoise + crisp sharpening + subtle color/contrast boost
     filters.extend(
         [
             "hqdn3d=1.5:1.5:6:6",
@@ -155,21 +147,133 @@ def enhance_video(input_path: Path, output_path: Path) -> Path:
     return output_path
 
 
-def _wrap_hook_text(text: str, width: int, font_size: int) -> str:
-    """Wrap hook text so it fits comfortably within 88% of the video width."""
-    usable_px = width * 0.88
-    avg_char_px = font_size * 0.54
-    max_chars = max(14, int(usable_px / avg_char_px))
-    return textwrap.fill(text.strip(), width=max_chars)
+def _wrap_text_to_pixel_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_text_width: int,
+) -> list[str]:
+    """Wrap words cleanly using actual measured pixel widths."""
+    words = text.strip().split()
+    if not words:
+        return []
+    lines: list[str] = []
+    current = words[0]
+    for word in words[1:]:
+        candidate = f"{current} {word}"
+        bbox = draw.textbbox((0, 0), candidate, font=font)
+        if (bbox[2] - bbox[0]) <= max_text_width:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    lines.append(current)
+    return lines
 
 
-def _y_expression(position: str) -> str:
+def _render_hook_pill_png(
+    hook_text: str,
+    video_width: int,
+    video_height: int,
+    output_png: Path,
+) -> Path:
+    """Render a crisp, rounded white pill banner with bold black text as a transparent PNG."""
+    scale = 2  # 2x supersampling for smooth rounded corners and crisp text
+    min_dim = min(video_width, video_height)
+    font_path = _find_font_file()
+
+    dummy = Image.new("RGBA", (10, 10))
+    dummy_draw = ImageDraw.Draw(dummy)
+
+    # Start at ~4.4% of min dimension (~48px on 1080p); step down slightly if needed to fit <= 2 lines
+    selected_font_size = max(24, int(min_dim * 0.044))
+    selected_lines: list[str] = [hook_text.strip()]
+    selected_font: ImageFont.FreeTypeFont | ImageFont.ImageFont = ImageFont.load_default()
+
+    for ratio in (0.044, 0.040, 0.036):
+        candidate_size = max(22, int(min_dim * ratio))
+        if font_path is not None:
+            font = ImageFont.truetype(str(font_path), candidate_size * scale)
+        else:
+            font = ImageFont.load_default()
+        max_text_w = int(video_width * 0.78) * scale
+        lines = _wrap_text_to_pixel_width(dummy_draw, hook_text, font, max_text_w)
+        selected_font_size = candidate_size
+        selected_lines = lines
+        selected_font = font
+        if len(lines) <= 2:
+            break
+
+    wrapped = "\n".join(selected_lines)
+    spacing = int(selected_font_size * 0.25) * scale
+    text_bbox = dummy_draw.multiline_textbbox(
+        (0, 0), wrapped, font=selected_font, spacing=spacing, align="center"
+    )
+    text_w = text_bbox[2] - text_bbox[0]
+    text_h = text_bbox[3] - text_bbox[1]
+
+    pad_x = int(selected_font_size * 0.80) * scale
+    pad_y = int(selected_font_size * 0.48) * scale
+    box_w = text_w + pad_x * 2
+    box_h = text_h + pad_y * 2
+    radius = min(int(box_h * 0.28), 26 * scale)
+
+    shadow_pad = 16 * scale
+    canvas_w = box_w + shadow_pad * 2
+    canvas_h = box_h + shadow_pad * 2
+
+    # Soft drop shadow layer
+    shadow = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    shadow_draw = ImageDraw.Draw(shadow)
+    shadow_offset_y = 4 * scale
+    shadow_draw.rounded_rectangle(
+        [
+            shadow_pad,
+            shadow_pad + shadow_offset_y,
+            shadow_pad + box_w,
+            shadow_pad + box_h + shadow_offset_y,
+        ],
+        radius=radius,
+        fill=(0, 0, 0, 95),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=6 * scale))
+
+    # Rounded white pill + bold black text
+    pill = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    pill_draw = ImageDraw.Draw(pill)
+    pill_draw.rounded_rectangle(
+        [shadow_pad, shadow_pad, shadow_pad + box_w, shadow_pad + box_h],
+        radius=radius,
+        fill=(255, 255, 255, 248),
+    )
+
+    text_x = shadow_pad + (box_w - text_w) // 2 - text_bbox[0]
+    text_y = shadow_pad + (box_h - text_h) // 2 - text_bbox[1]
+    pill_draw.multiline_text(
+        (text_x, text_y),
+        wrapped,
+        font=selected_font,
+        fill=(15, 15, 15, 255),
+        spacing=spacing,
+        align="center",
+    )
+
+    combined = Image.alpha_composite(shadow, pill)
+    final_img = combined.resize(
+        (canvas_w // scale, canvas_h // scale),
+        resample=Image.Resampling.LANCZOS,
+    )
+    final_img.save(output_png, format="PNG")
+    return output_png
+
+
+def _overlay_y_expression(position: str) -> str:
     if position == "center":
-        return "(h-text_h)/2"
+        return "(H-h)/2"
     if position == "bottom":
-        return "h*0.82"
-    # Placed high in the top margin so it stays above the creator's face
-    return "h*0.018"
+        return "H*0.80"
+    # Top safe zone: below phone/Shorts top icons, well above creator's face / center clip
+    return "H*0.065"
 
 
 def add_hook_to_video(
@@ -180,60 +284,38 @@ def add_hook_to_video(
     position: str = "top",
     crf: int = 15,
 ) -> Path:
-    """Burn a bold hook banner overlay onto a video clip using FFmpeg."""
+    """Burn a rounded white pill hook banner onto a video clip using FFmpeg."""
     if not hook_text.strip():
         raise ValueError("hook_text cannot be empty")
 
     info = probe_video(input_path)
-    # Slightly larger hook text (~52px on 1080x1920) while staying high above facecam
-    font_size = max(26, int(min(info.width, info.height) * 0.048))
-    wrapped_text = _wrap_hook_text(hook_text, info.width, font_size)
-    y_expr = _y_expression(position)
-
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    font_file = _find_font_file()
+    y_expr = _overlay_y_expression(position)
 
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".txt", encoding="utf-8", delete=False
-    ) as tmp:
-        tmp.write(wrapped_text)
-        textfile_path = Path(tmp.name)
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+        pill_png = Path(tmp.name)
 
     try:
-        drawtext_parts = [
-            f"textfile='{_escape_ffmpeg_path(textfile_path)}'",
-            f"fontsize={font_size}",
-            "fontcolor=white",
-            "borderw=4",
-            "bordercolor=black",
-            "shadowcolor=black@0.85",
-            "shadowx=2",
-            "shadowy=2",
-            "text_align=C",
-            "line_spacing=6",
-            "x=(w-text_w)/2",
-            f"y={y_expr}",
-        ]
-        if font_file is not None:
-            drawtext_parts.insert(0, f"fontfile='{_escape_ffmpeg_path(font_file)}'")
+        _render_hook_pill_png(hook_text, info.width, info.height, pill_png)
 
+        overlay_expr = f"overlay=(W-w)/2:{y_expr}"
         if hook_duration_seconds > 0:
             effective_duration = (
                 min(hook_duration_seconds, info.duration)
                 if info.duration > 0
                 else hook_duration_seconds
             )
-            drawtext_parts.append(f"enable='between(t,0,{effective_duration:.2f})'")
-
-        vf_filter = "drawtext=" + ":".join(drawtext_parts)
+            overlay_expr += f":enable='between(t,0,{effective_duration:.2f})'"
 
         cmd = [
             "ffmpeg",
             "-y",
             "-i",
             str(input_path),
-            "-vf",
-            vf_filter,
+            "-i",
+            str(pill_png),
+            "-filter_complex",
+            f"[0:v][1:v]{overlay_expr}",
             "-c:v",
             "libx264",
             "-preset",
@@ -257,7 +339,7 @@ def add_hook_to_video(
             )
         return output_path
     finally:
-        textfile_path.unlink(missing_ok=True)
+        pill_png.unlink(missing_ok=True)
 
 
 def verify_video_quality(
@@ -287,7 +369,6 @@ def verify_video_quality(
         if orig.bit_rate > 0
         else min_absolute_bitrate
     )
-    # Only enforce bitrate floor on clips longer than 2s (short synthetic clips vary)
     if final.duration > 2.0 and final.bit_rate > 0 and final.bit_rate < required_bitrate:
         issues.append(
             f"bitrate dropped ({final.bit_rate // 1000} kbps < {required_bitrate // 1000} kbps)"
