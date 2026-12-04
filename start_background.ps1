@@ -17,10 +17,10 @@ if (Test-Path $LockFile) {
 }
 
 $Process = Start-Process -FilePath $PythonW `
-    -ArgumentList "`"$MainPy`" --watch" `
+    -ArgumentList "`"$MainPy`"" `
     -WorkingDirectory $ProjectDir `
     -WindowStyle Hidden `
     -PassThru
 
-Write-Host "Started YouTube automation in background (PID: $($Process.Id))." -ForegroundColor Green
+Write-Host "Started YouTube automation in background (PID: $($Process.Id)). It will stop automatically once all clips are done." -ForegroundColor Green
 Write-Host "Logs: $LogFile"

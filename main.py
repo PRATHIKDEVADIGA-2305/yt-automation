@@ -467,15 +467,27 @@ def main() -> int:
             dry_run=args.dry_run,
         )
 
-    run_once(
-        cfg=cfg,
-        privacy=privacy,
-        hook_duration=hook_duration,
-        hook_position=hook_position,
-        dry_run=args.dry_run,
-        upload_only=args.upload_only,
-        check_stability=False,
-    )
+    if not acquire_lock(cfg.lock_file):
+        return 1
+
+    try:
+        logger.info(
+            "Batch run started (PID %d). Processing clips in: %s",
+            os.getpid(),
+            cfg.clips_dir,
+        )
+        run_once(
+            cfg=cfg,
+            privacy=privacy,
+            hook_duration=hook_duration,
+            hook_position=hook_position,
+            dry_run=args.dry_run,
+            upload_only=args.upload_only,
+            check_stability=False,
+        )
+        logger.info("All clips finished. Background process exiting.")
+    finally:
+        release_lock(cfg.lock_file)
     return 0
 
 
